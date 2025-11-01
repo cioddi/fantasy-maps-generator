@@ -1,0 +1,9 @@
+- Write clean, modular and maintainable code
+- Write self-documenting code with comments only for complex logic
+- Do not add logs unless prompted 
+- do not implement fallbacks
+- do not use mock data or mock data fallbacks
+- do not use magic numbers
+- important configuration values must be placed in a central config file separated from logic
+- do not use icons
+- Ask for additional info if the request is ambiguous
