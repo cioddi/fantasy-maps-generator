@@ -1,9 +1,10 @@
 import { create } from 'zustand';
 import type { WorldConfig } from '../types';
-import { BiomeType } from '../types';
+import { BiomeType, TerrainAlgorithm } from '../types';
 
 const DEFAULT_CONFIG: WorldConfig = {
   seed: Math.floor(Math.random() * 1000000),
+  terrainAlgorithm: TerrainAlgorithm.DOMAIN_WARPING,
   worldAge: 5,
   waterLevel: 5,
   mountainDensity: 5,

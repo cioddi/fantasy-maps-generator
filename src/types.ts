@@ -1,5 +1,16 @@
+export const TerrainAlgorithm = {
+  DOMAIN_WARPING: 'domain_warping',
+  CONTINENT_MASK: 'continent_mask',
+  EROSION_BASIN: 'erosion_basin',
+  TECTONIC_PLATES: 'tectonic_plates',
+  LAYERED_BIOME: 'layered_biome',
+} as const;
+
+export type TerrainAlgorithm = typeof TerrainAlgorithm[keyof typeof TerrainAlgorithm];
+
 export interface WorldConfig {
   seed: number;
+  terrainAlgorithm: TerrainAlgorithm;
   worldAge: number;
   waterLevel: number;
   mountainDensity: number;
@@ -18,6 +29,7 @@ export interface WorldData {
   temperature: Float32Array;
   width: number;
   height: number;
+  seed: number;
 }
 
 export const BiomeType = {

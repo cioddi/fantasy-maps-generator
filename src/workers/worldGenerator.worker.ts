@@ -40,6 +40,7 @@ async function generateWorld(config: WorldConfig) {
       temperature: result.temperature,
       width: result.width,
       height: result.height,
+      seed: config.seed,
     },
   };
   self.postMessage(worldDataMessage);

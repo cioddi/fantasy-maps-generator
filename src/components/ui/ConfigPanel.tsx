@@ -1,6 +1,6 @@
 import { useConfigStore } from '../../state/configStore';
 import { useWorldStore } from '../../state/worldStore';
-import { BiomeType } from '../../types';
+import { BiomeType, TerrainAlgorithm } from '../../types';
 import { Slider } from './Slider';
 import { Checkbox } from './Checkbox';
 
@@ -14,6 +14,22 @@ const BIOME_LABELS: Record<string, string> = {
   [BiomeType.DESERT]: 'Desert',
   [BiomeType.COASTAL]: 'Coastal',
   [BiomeType.ALPINE]: 'Alpine',
+};
+
+const TERRAIN_ALGORITHM_LABELS: Record<string, string> = {
+  [TerrainAlgorithm.DOMAIN_WARPING]: 'Domain Warping',
+  [TerrainAlgorithm.CONTINENT_MASK]: 'Continent Mask',
+  [TerrainAlgorithm.EROSION_BASIN]: 'Erosion & Basin Filling',
+  [TerrainAlgorithm.TECTONIC_PLATES]: 'Tectonic Plates',
+  [TerrainAlgorithm.LAYERED_BIOME]: 'Layered Biome Thresholds',
+};
+
+const TERRAIN_ALGORITHM_DESCRIPTIONS: Record<string, string> = {
+  [TerrainAlgorithm.DOMAIN_WARPING]: 'Multi-scale fractal noise with coordinate warping for organic continents',
+  [TerrainAlgorithm.CONTINENT_MASK]: 'Low-frequency mask with coastal falloff for smooth shorelines',
+  [TerrainAlgorithm.EROSION_BASIN]: 'Post-processing with basin filling to remove small lakes',
+  [TerrainAlgorithm.TECTONIC_PLATES]: 'Voronoi-based plates with collision zones forming mountains',
+  [TerrainAlgorithm.LAYERED_BIOME]: 'Climate-modulated water levels for natural variation',
 };
 
 const BIOME_CATEGORIES = {
@@ -38,6 +54,24 @@ export function ConfigPanel() {
   return (
     <div className="w-80 bg-white border-r border-gray-200 overflow-y-auto p-6">
       <h1 className="text-2xl font-bold mb-6 text-gray-800">Fantasy Map Generator</h1>
+
+      <div className="mb-6">
+        <h2 className="text-lg font-semibold mb-3 text-gray-700">Terrain Algorithm</h2>
+        <select
+          value={config.terrainAlgorithm}
+          onChange={(e) => setConfig({ terrainAlgorithm: e.target.value as typeof config.terrainAlgorithm })}
+          className="w-full px-3 py-2 border border-gray-300 rounded bg-white"
+        >
+          {Object.entries(TERRAIN_ALGORITHM_LABELS).map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
+        </select>
+        <p className="mt-2 text-xs text-gray-600">
+          {TERRAIN_ALGORITHM_DESCRIPTIONS[config.terrainAlgorithm]}
+        </p>
+      </div>
 
       <div className="mb-6">
         <h2 className="text-lg font-semibold mb-3 text-gray-700">Seed</h2>

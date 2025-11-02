@@ -1,64 +1,54 @@
 import { useEffect } from 'react';
 import { useMap } from '@mapcomponents/react-maplibre';
+import { useAddProtocol } from '@mapcomponents/react-maplibre';
 import { useWorldStore } from '../state/worldStore';
 import { MapWrapper } from './MapWrapper';
+import { tileProtocolHandler, setWorldData, clearWorldData } from './tileProtocol';
 
 function MapContent() {
   const mapHook = useMap({ mapId: 'main-map' });
-  const { tiles, status } = useWorldStore();
+  const { worldData, status } = useWorldStore();
+
+  useAddProtocol({
+    protocol: 'fantasy',
+    handler: tileProtocolHandler,
+  });
 
   useEffect(() => {
-    if (!mapHook.map || status !== 'ready' || tiles.size === 0) return;
+    if (!mapHook.map || !worldData || status !== 'ready') return;
 
     const map = mapHook.map;
+    
+    setWorldData(worldData);
 
-    tiles.forEach((tile) => {
-      const sourceId = `tile-${tile.z}-${tile.x}-${tile.y}`;
-      const layerId = `layer-${tile.z}-${tile.x}-${tile.y}`;
-
-      if (map.getSource(sourceId)) {
-        if (map.getLayer(layerId)) {
-          map.removeLayer(layerId);
-        }
-        map.removeSource(sourceId);
+    if (map.getSource('terrain-tiles')) {
+      if (map.getLayer('terrain-layer')) {
+        map.removeLayer('terrain-layer');
       }
+      map.removeSource('terrain-tiles');
+    }
 
-      const tileSize = 256;
-      const worldSize = 1024;
-      
-      const pixelToLng = (px: number) => (px / worldSize) * 360 - 180;
-      const pixelToLat = (py: number) => {
-        const y = py / worldSize;
-        return 85.05113 - y * 170.10226;
-      };
-      
-      const west = pixelToLng(tile.x * tileSize);
-      const east = pixelToLng((tile.x + 1) * tileSize);
-      const north = pixelToLat(tile.y * tileSize);
-      const south = pixelToLat((tile.y + 1) * tileSize);
-
-      map.addSource(sourceId, {
-        type: 'image',
-        url: tile.blobURL,
-        coordinates: [
-          [west, north],
-          [east, north],
-          [east, south],
-          [west, south],
-        ],
-      });
-
-      map.addLayer({
-        id: layerId,
-        type: 'raster',
-        source: sourceId,
-        paint: {
-          'raster-opacity': 1.0,
-        },
-      });
+    map.addSource('terrain-tiles', {
+      type: 'raster',
+      tiles: ['fantasy://tiles/{z}/{x}/{y}'],
+      tileSize: 256,
+      minzoom: 0,
+      maxzoom: 6,
     });
 
-  }, [mapHook.map, tiles, status]);
+    map.addLayer({
+      id: 'terrain-layer',
+      type: 'raster',
+      source: 'terrain-tiles',
+      paint: {
+        'raster-opacity': 1.0,
+      },
+    });
+
+    return () => {
+      clearWorldData();
+    };
+  }, [mapHook.map, worldData, status]);
 
   return null;
 }

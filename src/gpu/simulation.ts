@@ -1,4 +1,5 @@
 import type { WorldConfig } from '../types';
+import { TerrainAlgorithm } from '../types';
 import { createNoiseGenerator, createRNG } from '../utils/random';
 
 export interface SimulationResult {
@@ -23,19 +24,99 @@ export async function initWebGPU(): Promise<GPUDevice | null> {
   return device;
 }
 
-export async function generateHeightmap(
-  _device: GPUDevice,
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
+function generateDomainWarping(
   config: WorldConfig,
   width: number,
-  height: number
-): Promise<SimulationResult> {
+  height: number,
+  noise: (x: number, y: number) => number,
+  _random: () => number
+): Float32Array {
   const heightmap = new Float32Array(width * height);
-  const moisture = new Float32Array(width * height);
-  const temperature = new Float32Array(width * height);
+  
+  const warpScale1 = 0.08;
+  const warpScale2 = 0.04;
+  
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const idx = y * width + x;
+      
+      const nx = x / width;
+      const ny = y / height;
+      
+      const warp1X = noise(nx * 0.5 + 100, ny * 0.5 + 100) * warpScale1;
+      const warp1Y = noise(nx * 0.5 + 200, ny * 0.5 + 200) * warpScale1;
+      const warp2X = noise(nx * 0.8 + 300, ny * 0.8 + 300) * warpScale2;
+      const warp2Y = noise(nx * 0.8 + 400, ny * 0.8 + 400) * warpScale2;
+      
+      const warpedX = nx + warp1X + warp2X;
+      const warpedY = ny + warp1Y + warp2Y;
+      
+      const angle = warpedX * 2 * Math.PI;
+      const torusX = 0.5 * Math.cos(angle);
+      const torusZ = 0.5 * Math.sin(angle);
+      
+      const continentNoise = noise(torusX * 1.2 + 2000, warpedY * 1.2 + 2000);
+      const continentMask = Math.pow((continentNoise + 1) / 2, 1.2) * 0.6 + 0.4;
+      
+      let elevation = 0;
+      let amplitude = 1;
+      let frequency = 1;
+      const octaves = 3;
+      const scale = 1.5 * (config.mountainDensity / 5);
+      
+      for (let i = 0; i < octaves; i++) {
+        const fx = frequency * scale;
+        const fy = frequency * scale * 2;
+        
+        const sampleX = torusX * fx;
+        const sampleZ = torusZ * fx;
+        const sampleY = warpedY * fy;
+        
+        const noiseValue = noise(sampleX, sampleY) * 0.5 + noise(sampleZ + 100, sampleY) * 0.5;
+        elevation += noiseValue * amplitude;
+        amplitude *= 0.6;
+        frequency *= 2;
+      }
+      
+      elevation = (elevation + 1) / 2;
+      
+      elevation = elevation * continentMask;
+      
+      elevation = elevation * 0.65 - 0.15 - (config.waterLevel - 5) / 12;
+      
+      elevation = Math.pow(Math.max(0, elevation), 1.15);
+      
+      const waterLevel = 0.42;
+      const dist = elevation - waterLevel;
+      if (Math.abs(dist) < 0.04) {
+        elevation = waterLevel + dist * smoothstep(0, 1, Math.abs(dist) / 0.04);
+      }
+      
+      heightmap[idx] = Math.max(0, Math.min(1, elevation));
+    }
+  }
+  
+  return heightmap;
+}
 
-  const noise = createNoiseGenerator(config.seed);
-  const random = createRNG(config.seed + 1000);
-
+function generateContinentMask(
+  config: WorldConfig,
+  width: number,
+  height: number,
+  noise: (x: number, y: number) => number,
+  _random: () => number
+): Float32Array {
+  const heightmap = new Float32Array(width * height);
+  
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const idx = y * width + x;
@@ -44,15 +125,26 @@ export async function generateHeightmap(
       const ny = y / height;
       
       const angle = nx * 2 * Math.PI;
-      const radius = 0.5;
-      const torusX = radius * Math.cos(angle);
-      const torusZ = radius * Math.sin(angle);
+      const torusX = 0.5 * Math.cos(angle);
+      const torusZ = 0.5 * Math.sin(angle);
       
-      let elevation = 0;
+      const continentNoise = noise(torusX * 0.3, ny * 0.6) * 0.5 + 
+                           noise(torusZ * 0.3 + 50, ny * 0.6) * 0.5;
+      let continentMask = (continentNoise + 1) / 2;
+      continentMask = Math.pow(continentMask, 1.8);
+      
+      const dx = nx - 0.5;
+      const dy = ny - 0.5;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      continentMask *= clamp(1 - dist * 0.6, 0, 1);
+      
+      const continentCount = noise(torusX * 1.5 + 1000, ny * 1.5 + 1000);
+      continentMask *= (continentCount + 1) / 2;
+      
+      let detailElevation = 0;
       let amplitude = 1;
       let frequency = 1;
-      const octaves = 6;
-      
+      const octaves = 5;
       const scale = 2 * (config.mountainDensity / 5);
       
       for (let i = 0; i < octaves; i++) {
@@ -63,28 +155,452 @@ export async function generateHeightmap(
         const sampleZ = torusZ * fx;
         const sampleY = ny * fy;
         
-        const noiseValue = noise(sampleX + 100, sampleY) * 0.5 + noise(sampleZ + 200, sampleY) * 0.5;
+        const noiseValue = noise(sampleX + 200, sampleY + 200) * 0.5 + 
+                          noise(sampleZ + 300, sampleY + 200) * 0.5;
+        detailElevation += noiseValue * amplitude;
+        amplitude *= 0.5;
+        frequency *= 2;
+      }
+      
+      detailElevation = (detailElevation + 1) / 2;
+      
+      let elevation = detailElevation * 0.5 + continentMask * 0.5;
+      
+      elevation = elevation * 0.8 - 0.1 - (config.waterLevel - 5) / 15;
+      
+      elevation = Math.pow(Math.max(0, elevation), 1.05);
+      
+      const waterLevel = 0.42;
+      const coastalFalloff = 0.13;
+      if (Math.abs(elevation - waterLevel) < coastalFalloff) {
+        const dist = Math.abs(elevation - waterLevel) / coastalFalloff;
+        elevation = waterLevel + (elevation - waterLevel) * smoothstep(0, 1, dist);
+      }
+      
+      heightmap[idx] = Math.max(0, Math.min(1, elevation));
+    }
+  }
+  
+  const waterLevel = 0.42;
+  for (let y = 1; y < height - 1; y++) {
+    for (let x = 0; x < width; x++) {
+      const idx = y * width + x;
+      const h = heightmap[idx];
+      
+      if (h >= waterLevel - 0.04 && h <= waterLevel + 0.04) {
+        const x0 = (x - 1 + width) % width;
+        const x1 = (x + 1) % width;
+        const y0 = y - 1;
+        const y1 = y + 1;
         
+        const neighbors = [
+          heightmap[y * width + x0],
+          heightmap[y * width + x1],
+          heightmap[y0 * width + x],
+          heightmap[y1 * width + x]
+        ];
+        
+        const avg = neighbors.reduce((a, b) => a + b, 0) / neighbors.length;
+        heightmap[idx] = h * 0.6 + avg * 0.4;
+      }
+    }
+  }
+  
+  return heightmap;
+}
+
+function generateErosionBasin(
+  config: WorldConfig,
+  width: number,
+  height: number,
+  noise: (x: number, y: number) => number,
+  _random: () => number
+): Float32Array {
+  const heightmap = new Float32Array(width * height);
+  
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const idx = y * width + x;
+      
+      const nx = x / width;
+      const ny = y / height;
+      
+      const angle = nx * 2 * Math.PI;
+      const torusX = 0.5 * Math.cos(angle);
+      const torusZ = 0.5 * Math.sin(angle);
+      
+      let elevation = 0;
+      let amplitude = 1;
+      let frequency = 1;
+      const octaves = 6;
+      const scale = 2 * (config.mountainDensity / 5);
+      
+      for (let i = 0; i < octaves; i++) {
+        const fx = frequency * scale;
+        const fy = frequency * scale * 2;
+        
+        const sampleX = torusX * fx;
+        const sampleZ = torusZ * fx;
+        const sampleY = ny * fy;
+        
+        const noiseValue = noise(sampleX + 400, sampleY + 400) * 0.5 + 
+                          noise(sampleZ + 500, sampleY + 400) * 0.5;
         elevation += noiseValue * amplitude;
         amplitude *= 0.5;
         frequency *= 2;
       }
       
-      elevation /= 1.9;
+      elevation = (elevation + 1) / 2;
       
-      elevation += 0.1;
+      elevation = elevation * 0.65 - 0.15 - (config.waterLevel - 5) / 12;
       
-      elevation += (config.tectonicActivity / 10) * (random() - 0.5) * 0.12;
-      elevation += (config.volcanism / 10) * (random() > 0.97 ? 0.15 : 0);
-      
-      elevation -= (config.waterLevel - 5) / 15;
-      
-      const erosion = config.erosionStrength / 10;
-      elevation = elevation * (1 - erosion * 0.2);
-      
-      elevation = Math.pow(Math.max(0, elevation), 1.45);
+      elevation = Math.pow(Math.max(0, elevation), 1.15);
       
       heightmap[idx] = Math.max(0, Math.min(1, elevation));
+    }
+  }
+  
+  const waterLevel = 0.42;
+  const erosionStrength = config.erosionStrength / 10;
+  const iterations = Math.max(5, Math.ceil(6 * (1 - erosionStrength)));
+  
+  for (let iter = 0; iter < iterations; iter++) {
+    for (let y = 1; y < height - 1; y++) {
+      const baseLatitude = Math.abs(y / height - 0.5) * 2;
+      const latitudeFactor = 1 + baseLatitude * 0.3;
+      
+      for (let x = 0; x < width; x++) {
+        const idx = y * width + x;
+        const h = heightmap[idx];
+        
+        if (h < waterLevel) {
+          const x0 = (x - 1 + width) % width;
+          const x1 = (x + 1) % width;
+          const y0 = y - 1;
+          const y1 = y + 1;
+          
+          const neighbors = [
+            heightmap[y * width + x0],
+            heightmap[y * width + x1],
+            heightmap[y0 * width + x],
+            heightmap[y1 * width + x]
+          ];
+          
+          const minNeighbor = Math.min(...neighbors);
+          const maxNeighbor = Math.max(...neighbors);
+          const avgNeighbor = neighbors.reduce((a, b) => a + b, 0) / neighbors.length;
+          
+          if (h < minNeighbor) {
+            heightmap[idx] = h + (minNeighbor - h) * erosionStrength * 0.4 * latitudeFactor;
+          } else if (maxNeighbor < waterLevel) {
+            heightmap[idx] = h * 0.6 + avgNeighbor * 0.4;
+          } else if (neighbors.filter(n => n > waterLevel).length >= 2) {
+            heightmap[idx] = h + (avgNeighbor - h) * erosionStrength * 0.3;
+          }
+        }
+      }
+    }
+  }
+  
+  for (let y = 1; y < height - 1; y++) {
+    for (let x = 0; x < width; x++) {
+      const idx = y * width + x;
+      const h = heightmap[idx];
+      
+      if (h >= waterLevel - 0.05 && h <= waterLevel + 0.05) {
+        const x0 = (x - 1 + width) % width;
+        const x1 = (x + 1) % width;
+        const y0 = y - 1;
+        const y1 = y + 1;
+        
+        const neighbors = [
+          heightmap[y * width + x0],
+          heightmap[y * width + x1],
+          heightmap[y0 * width + x],
+          heightmap[y1 * width + x]
+        ];
+        
+        const avg = neighbors.reduce((a, b) => a + b, 0) / neighbors.length;
+        heightmap[idx] = h * 0.5 + avg * 0.5;
+      }
+    }
+  }
+  
+  return heightmap;
+}
+
+function generateTectonicPlates(
+  config: WorldConfig,
+  width: number,
+  height: number,
+  noise: (x: number, y: number) => number,
+  random: () => number
+): Float32Array {
+  const heightmap = new Float32Array(width * height);
+  
+  const numPlates = 12;
+  const plates: Array<{ x: number; y: number; elevation: number; isOceanic: boolean }> = [];
+  
+  for (let i = 0; i < numPlates; i++) {
+    const isOceanic = random() < 0.6;
+    plates.push({
+      x: random(),
+      y: random(),
+      elevation: isOceanic ? 0.15 + random() * 0.2 : 0.5 + random() * 0.3,
+      isOceanic
+    });
+  }
+  
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const idx = y * width + x;
+      
+      const nx = x / width;
+      const ny = y / height;
+      
+      let minDist1 = Infinity;
+      let minDist2 = Infinity;
+      let plateElev1 = 0;
+      let plateElev2 = 0;
+      let isOceanic1 = false;
+      
+      for (const plate of plates) {
+        let dx = Math.abs(nx - plate.x);
+        dx = Math.min(dx, 1 - dx);
+        const dy = ny - plate.y;
+        const dist = Math.sqrt(dx * dx + dy * dy);
+        
+        if (dist < minDist1) {
+          minDist2 = minDist1;
+          plateElev2 = plateElev1;
+          minDist1 = dist;
+          plateElev1 = plate.elevation;
+          isOceanic1 = plate.isOceanic;
+        } else if (dist < minDist2) {
+          minDist2 = dist;
+          plateElev2 = plate.elevation;
+        }
+      }
+      
+      const edgeDistance = minDist2 - minDist1;
+      const edgeFactor = smoothstep(0.05, 0.12, edgeDistance);
+      
+      const angle = nx * 2 * Math.PI;
+      const torusX = 0.5 * Math.cos(angle);
+      const torusZ = 0.5 * Math.sin(angle);
+      
+      let detailNoise = 0;
+      let amplitude = 1;
+      let frequency = 1;
+      const octaves = 4;
+      const scale = 1.5 * (config.mountainDensity / 5);
+      
+      for (let i = 0; i < octaves; i++) {
+        const fx = frequency * scale;
+        const fy = frequency * scale * 2;
+        
+        const sampleX = torusX * fx;
+        const sampleZ = torusZ * fx;
+        const sampleY = ny * fy;
+        
+        const noiseValue = noise(sampleX + 600, sampleY + 600) * 0.5 + 
+                          noise(sampleZ + 700, sampleY + 600) * 0.5;
+        detailNoise += noiseValue * amplitude;
+        amplitude *= 0.5;
+        frequency *= 2;
+      }
+      
+      detailNoise = (detailNoise + 1) / 2 * 0.08;
+      
+      let elevation = plateElev1 * edgeFactor + plateElev2 * (1 - edgeFactor);
+      
+      if (edgeFactor < 0.3 && !isOceanic1) {
+        const mountainBoost = Math.pow(Math.max(0, 0.3 - edgeFactor) / 0.3, 2.0) * 
+                             0.2 * (config.tectonicActivity / 5);
+        elevation += mountainBoost;
+      }
+      
+      elevation += detailNoise;
+      
+      elevation = elevation * 0.8 - 0.1 - (config.waterLevel - 5) / 15;
+      
+      elevation = Math.pow(Math.max(0, elevation), 1.05);
+      
+      heightmap[idx] = Math.max(0, Math.min(1, elevation));
+    }
+  }
+  
+  const waterLevel = 0.42;
+  for (let y = 1; y < height - 1; y++) {
+    for (let x = 0; x < width; x++) {
+      const idx = y * width + x;
+      const h = heightmap[idx];
+      
+      if (h >= waterLevel - 0.05 && h <= waterLevel + 0.05) {
+        const x0 = (x - 1 + width) % width;
+        const x1 = (x + 1) % width;
+        const y0 = y - 1;
+        const y1 = y + 1;
+        
+        const neighbors = [
+          heightmap[y * width + x0],
+          heightmap[y * width + x1],
+          heightmap[y0 * width + x],
+          heightmap[y1 * width + x]
+        ];
+        
+        const avg = neighbors.reduce((a, b) => a + b, 0) / neighbors.length;
+        heightmap[idx] = h * 0.6 + avg * 0.4;
+      }
+    }
+  }
+  
+  return heightmap;
+}
+
+function generateLayeredBiome(
+  config: WorldConfig,
+  width: number,
+  height: number,
+  noise: (x: number, y: number) => number,
+  _random: () => number
+): Float32Array {
+  const heightmap = new Float32Array(width * height);
+  
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const idx = y * width + x;
+      
+      const nx = x / width;
+      const ny = y / height;
+      
+      const angle = nx * 2 * Math.PI;
+      const torusX = 0.5 * Math.cos(angle);
+      const torusZ = 0.5 * Math.sin(angle);
+      
+      const baseLatitude = Math.abs(ny - 0.5) * 2;
+      const climateNoise = noise(nx * 2 + 800, ny * 2 + 800) * (config.climateVariation / 10);
+      const localClimate = baseLatitude + climateNoise;
+      
+      const baseWaterLevel = 0.42;
+      const localWaterLevel = clamp(
+        baseWaterLevel + localClimate * 0.05 - 0.025,
+        baseWaterLevel - 0.02,
+        baseWaterLevel + 0.02
+      );
+      
+      let elevation = 0;
+      let amplitude = 1;
+      let frequency = 1;
+      const octaves = 5;
+      const scale = 2 * (config.mountainDensity / 5);
+      
+      for (let i = 0; i < octaves; i++) {
+        const fx = frequency * scale;
+        const fy = frequency * scale * 2;
+        
+        const sampleX = torusX * fx;
+        const sampleZ = torusZ * fx;
+        const sampleY = ny * fy;
+        
+        const noiseValue = noise(sampleX + 800, sampleY + 800) * 0.5 + 
+                          noise(sampleZ + 900, sampleY + 800) * 0.5;
+        elevation += noiseValue * amplitude;
+        amplitude *= 0.5;
+        frequency *= 2;
+      }
+      
+      elevation = (elevation + 1) / 2;
+      
+      elevation = elevation * 0.8 - 0.1 - (config.waterLevel - 5) / 15;
+      
+      const distToThreshold = Math.abs(elevation - localWaterLevel);
+      
+      if (distToThreshold < 0.07) {
+        const t = distToThreshold / 0.07;
+        const smoothing = t * t * t * (t * (t * 6 - 15) + 10);
+        elevation = localWaterLevel + (elevation - localWaterLevel) * smoothing;
+      }
+      
+      elevation = Math.pow(Math.max(0, elevation), 1.1);
+      
+      heightmap[idx] = Math.max(0, Math.min(1, elevation));
+    }
+  }
+  
+  const baseWaterLevel = 0.42;
+  for (let y = 1; y < height - 1; y++) {
+    for (let x = 0; x < width; x++) {
+      const idx = y * width + x;
+      const h = heightmap[idx];
+      
+      if (h >= baseWaterLevel - 0.05 && h <= baseWaterLevel + 0.05) {
+        const x0 = (x - 1 + width) % width;
+        const x1 = (x + 1) % width;
+        const y0 = y - 1;
+        const y1 = y + 1;
+        
+        const neighbors = [
+          heightmap[y * width + x0],
+          heightmap[y * width + x1],
+          heightmap[y0 * width + x],
+          heightmap[y1 * width + x],
+          heightmap[y0 * width + x0],
+          heightmap[y0 * width + x1],
+          heightmap[y1 * width + x0],
+          heightmap[y1 * width + x1]
+        ];
+        
+        neighbors.sort((a, b) => a - b);
+        const median = neighbors[Math.floor(neighbors.length / 2)];
+        heightmap[idx] = h * 0.5 + median * 0.5;
+      }
+    }
+  }
+  
+  return heightmap;
+}
+
+export async function generateHeightmap(
+  _device: GPUDevice,
+  config: WorldConfig,
+  width: number,
+  height: number
+): Promise<SimulationResult> {
+  const moisture = new Float32Array(width * height);
+  const temperature = new Float32Array(width * height);
+
+  const noise = createNoiseGenerator(config.seed);
+  const random = createRNG(config.seed + 1000);
+
+  let heightmap: Float32Array;
+  
+  switch (config.terrainAlgorithm) {
+    case TerrainAlgorithm.DOMAIN_WARPING:
+      heightmap = generateDomainWarping(config, width, height, noise, random);
+      break;
+    case TerrainAlgorithm.CONTINENT_MASK:
+      heightmap = generateContinentMask(config, width, height, noise, random);
+      break;
+    case TerrainAlgorithm.EROSION_BASIN:
+      heightmap = generateErosionBasin(config, width, height, noise, random);
+      break;
+    case TerrainAlgorithm.TECTONIC_PLATES:
+      heightmap = generateTectonicPlates(config, width, height, noise, random);
+      break;
+    case TerrainAlgorithm.LAYERED_BIOME:
+      heightmap = generateLayeredBiome(config, width, height, noise, random);
+      break;
+    default:
+      heightmap = generateDomainWarping(config, width, height, noise, random);
+  }
+
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const idx = y * width + x;
+      
+      const nx = x / width;
+      const ny = y / height;
       
       const baseLatitude = Math.abs(ny - 0.5) * 2;
       const latitudeNoise = noise(nx * 8, ny * 8) * 0.3;
