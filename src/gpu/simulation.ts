@@ -217,46 +217,90 @@ function generateErosionBasin(
   _random: () => number
 ): Float32Array {
   const heightmap = new Float32Array(width * height);
+  const halfWidth = width / 2;
+  const halfHeight = height / 2;
   
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const idx = y * width + x;
-      
-      const nx = x / width;
-      const ny = y / height;
-      
-      const angle = nx * 2 * Math.PI;
-      const torusX = 0.5 * Math.cos(angle);
-      const torusZ = 0.5 * Math.sin(angle);
-      
-      let elevation = 0;
-      let amplitude = 1;
-      let frequency = 1;
-      const octaves = 6;
-      const scale = 2 * (config.mountainDensity / 5);
-      
-      for (let i = 0; i < octaves; i++) {
-        const fx = frequency * scale;
-        const fy = frequency * scale * 2;
+  const quadrants = [
+    { offsetX: 0, offsetY: 0, seedOffset: 0 },
+    { offsetX: halfWidth, offsetY: 0, seedOffset: 1000 },
+    { offsetX: 0, offsetY: halfHeight, seedOffset: 2000 },
+    { offsetX: halfWidth, offsetY: halfHeight, seedOffset: 3000 }
+  ];
+  
+  for (const quadrant of quadrants) {
+    const startX = quadrant.offsetX;
+    const startY = quadrant.offsetY;
+    const endX = startX + halfWidth;
+    const endY = startY + halfHeight;
+    
+    for (let y = startY; y < endY; y++) {
+      for (let x = startX; x < endX; x++) {
+        const idx = y * width + x;
         
-        const sampleX = torusX * fx;
-        const sampleZ = torusZ * fx;
-        const sampleY = ny * fy;
+        const globalNx = x / width;
+        const globalAngle = globalNx * 2 * Math.PI;
+        const globalTorusX = 0.5 * Math.cos(globalAngle);
+        const globalTorusZ = 0.5 * Math.sin(globalAngle);
         
-        const noiseValue = noise(sampleX + 400, sampleY + 400) * 0.5 + 
-                          noise(sampleZ + 500, sampleY + 400) * 0.5;
-        elevation += noiseValue * amplitude;
-        amplitude *= 0.5;
-        frequency *= 2;
+        const continentNoise = noise(globalTorusX * 1.8 + 3000 + quadrant.seedOffset, 
+                                     (y / height) * 1.8 + 3000 + quadrant.seedOffset);
+        const continentMask = Math.pow((continentNoise + 1) / 2, 1.3) * 0.65 + 0.35;
+        
+        let elevation = 0;
+        let amplitude = 1;
+        let frequency = 1;
+        const octaves = 9;
+        const scale = 3 * (config.mountainDensity / 5);
+        
+        for (let i = 0; i < octaves; i++) {
+          const fx = frequency * scale;
+          const fy = frequency * scale * 2;
+          
+          const sampleX = globalTorusX * fx;
+          const sampleZ = globalTorusZ * fx;
+          const sampleY = (y / height) * fy;
+          
+          const noiseValue = noise(sampleX + 400 + quadrant.seedOffset, sampleY + 400 + quadrant.seedOffset) * 0.5 + 
+                            noise(sampleZ + 500 + quadrant.seedOffset, sampleY + 400 + quadrant.seedOffset) * 0.5;
+          elevation += noiseValue * amplitude;
+          amplitude *= 0.5;
+          frequency *= 2;
+        }
+        
+        elevation = (elevation + 1) / 2;
+        elevation = elevation * continentMask;
+        elevation = elevation * 0.65 - 0.15 - (config.waterLevel - 5) / 12;
+        elevation = Math.pow(Math.max(0, elevation), 1.15);
+        
+        heightmap[idx] = Math.max(0, Math.min(1, elevation));
       }
-      
-      elevation = (elevation + 1) / 2;
-      
-      elevation = elevation * 0.65 - 0.15 - (config.waterLevel - 5) / 12;
-      
-      elevation = Math.pow(Math.max(0, elevation), 1.15);
-      
-      heightmap[idx] = Math.max(0, Math.min(1, elevation));
+    }
+    
+    const blendWidth = 8;
+    if (quadrant.offsetX === halfWidth) {
+      for (let y = startY; y < endY; y++) {
+        for (let b = 0; b < blendWidth; b++) {
+          const x = startX + b;
+          const xLeft = x - 1;
+          const t = b / blendWidth;
+          const idx = y * width + x;
+          const idxLeft = y * width + xLeft;
+          heightmap[idx] = heightmap[idx] * t + heightmap[idxLeft] * (1 - t);
+        }
+      }
+    }
+    
+    if (quadrant.offsetY === halfHeight) {
+      for (let x = startX; x < endX; x++) {
+        for (let b = 0; b < blendWidth; b++) {
+          const y = startY + b;
+          const yTop = y - 1;
+          const t = b / blendWidth;
+          const idx = y * width + x;
+          const idxTop = yTop * width + x;
+          heightmap[idx] = heightmap[idx] * t + heightmap[idxTop] * (1 - t);
+        }
+      }
     }
   }
   
