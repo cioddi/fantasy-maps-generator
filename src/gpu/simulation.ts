@@ -382,62 +382,133 @@ function generateTectonicPlates(
 ): Float32Array {
   const heightmap = new Float32Array(width * height);
   
-  const numPlates = 12;
-  const plates: Array<{ x: number; y: number; elevation: number; isOceanic: boolean }> = [];
+  const numPlates = 14;
+  const plates: Array<{ 
+    x: number; 
+    y: number; 
+    elevation: number; 
+    isOceanic: boolean;
+    velocityX: number;
+    velocityY: number;
+  }> = [];
   
   for (let i = 0; i < numPlates; i++) {
-    const isOceanic = random() < 0.6;
+    const isOceanic = random() < 0.55;
     plates.push({
       x: random(),
       y: random(),
-      elevation: isOceanic ? 0.15 + random() * 0.2 : 0.5 + random() * 0.3,
-      isOceanic
+      elevation: isOceanic ? 0.18 + random() * 0.18 : 0.48 + random() * 0.32,
+      isOceanic,
+      velocityX: (random() - 0.5) * 0.3,
+      velocityY: (random() - 0.5) * 0.3
     });
   }
+  
+  const plateIdMap = new Uint8Array(width * height);
   
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const idx = y * width + x;
-      
       const nx = x / width;
       const ny = y / height;
-      
-      let minDist1 = Infinity;
-      let minDist2 = Infinity;
-      let plateElev1 = 0;
-      let plateElev2 = 0;
-      let isOceanic1 = false;
-      
-      for (const plate of plates) {
-        let dx = Math.abs(nx - plate.x);
-        dx = Math.min(dx, 1 - dx);
-        const dy = ny - plate.y;
-        const dist = Math.sqrt(dx * dx + dy * dy);
-        
-        if (dist < minDist1) {
-          minDist2 = minDist1;
-          plateElev2 = plateElev1;
-          minDist1 = dist;
-          plateElev1 = plate.elevation;
-          isOceanic1 = plate.isOceanic;
-        } else if (dist < minDist2) {
-          minDist2 = dist;
-          plateElev2 = plate.elevation;
-        }
-      }
-      
-      const edgeDistance = minDist2 - minDist1;
-      const edgeFactor = smoothstep(0.05, 0.12, edgeDistance);
       
       const angle = nx * 2 * Math.PI;
       const torusX = 0.5 * Math.cos(angle);
       const torusZ = 0.5 * Math.sin(angle);
       
+      const warpX = noise(torusX * 2 + 4000, ny * 2 + 4000) * 0.15;
+      const warpY = noise(torusZ * 2 + 4100, ny * 2 + 4100) * 0.15;
+      
+      const warpedNx = nx + warpX;
+      const warpedNy = ny + warpY;
+      
+      let minDist = Infinity;
+      let closestPlate = 0;
+      
+      for (let i = 0; i < plates.length; i++) {
+        const plate = plates[i];
+        let dx = Math.abs(warpedNx - plate.x);
+        dx = Math.min(dx, 1 - dx);
+        const dy = warpedNy - plate.y;
+        const dist = Math.sqrt(dx * dx + dy * dy);
+        
+        if (dist < minDist) {
+          minDist = dist;
+          closestPlate = i;
+        }
+      }
+      
+      plateIdMap[idx] = closestPlate;
+    }
+  }
+  
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const idx = y * width + x;
+      const nx = x / width;
+      const ny = y / height;
+      
+      const plateId = plateIdMap[idx];
+      const plate = plates[plateId];
+      
+      const x0 = (x - 1 + width) % width;
+      const x1 = (x + 1) % width;
+      const y0 = Math.max(0, y - 1);
+      const y1 = Math.min(height - 1, y + 1);
+      
+      const neighbors = [
+        plateIdMap[y * width + x0],
+        plateIdMap[y * width + x1],
+        plateIdMap[y0 * width + x],
+        plateIdMap[y1 * width + x]
+      ];
+      
+      const differentNeighbors = neighbors.filter(n => n !== plateId).length;
+      const isEdge = differentNeighbors > 0;
+      
+      const angle = nx * 2 * Math.PI;
+      const torusX = 0.5 * Math.cos(angle);
+      const torusZ = 0.5 * Math.sin(angle);
+      
+      let baseElevation = plate.elevation;
+      
+      if (isEdge) {
+        const edgeNoise = noise(torusX * 8 + 5000, ny * 8 + 5000);
+        const edgeRoughness = (edgeNoise + 1) / 2;
+        
+        const neighborPlates = [...new Set(neighbors.filter(n => n !== plateId))];
+        let convergence = 0;
+        
+        for (const neighborId of neighborPlates) {
+          const neighbor = plates[neighborId];
+          const dvx = plate.velocityX - neighbor.velocityX;
+          const dvy = plate.velocityY - neighbor.velocityY;
+          const relativeVelocity = Math.sqrt(dvx * dvx + dvy * dvy);
+          
+          if (!plate.isOceanic && !neighbor.isOceanic) {
+            convergence += relativeVelocity * 0.4;
+          } else if (!plate.isOceanic && neighbor.isOceanic) {
+            convergence += relativeVelocity * 0.25;
+          } else if (plate.isOceanic && !neighbor.isOceanic) {
+            convergence -= relativeVelocity * 0.15;
+          } else {
+            convergence += relativeVelocity * 0.1;
+          }
+        }
+        
+        const mountainHeight = convergence * (config.tectonicActivity / 5) * edgeRoughness;
+        baseElevation += mountainHeight;
+        
+        const edgeBlend = differentNeighbors / 4.0;
+        const avgNeighborElev = neighborPlates.reduce((sum, nId) => sum + plates[nId].elevation, 0) / neighborPlates.length;
+        baseElevation = baseElevation * (1 - edgeBlend * 0.3) + avgNeighborElev * edgeBlend * 0.3;
+      }
+      
       let detailNoise = 0;
       let amplitude = 1;
       let frequency = 1;
-      const octaves = 4;
-      const scale = 1.5 * (config.mountainDensity / 5);
+      const octaves = 5;
+      const scale = 2 * (config.mountainDensity / 5);
       
       for (let i = 0; i < octaves; i++) {
         const fx = frequency * scale;
@@ -454,33 +525,23 @@ function generateTectonicPlates(
         frequency *= 2;
       }
       
-      detailNoise = (detailNoise + 1) / 2 * 0.08;
+      detailNoise = (detailNoise + 1) / 2 * (plate.isOceanic ? 0.05 : 0.12);
       
-      let elevation = plateElev1 * edgeFactor + plateElev2 * (1 - edgeFactor);
-      
-      if (edgeFactor < 0.3 && !isOceanic1) {
-        const mountainBoost = Math.pow(Math.max(0, 0.3 - edgeFactor) / 0.3, 2.0) * 
-                             0.2 * (config.tectonicActivity / 5);
-        elevation += mountainBoost;
-      }
-      
-      elevation += detailNoise;
+      let elevation = baseElevation + detailNoise;
       
       elevation = elevation * 0.8 - 0.1 - (config.waterLevel - 5) / 15;
-      
       elevation = Math.pow(Math.max(0, elevation), 1.05);
       
       heightmap[idx] = Math.max(0, Math.min(1, elevation));
     }
   }
   
-  const waterLevel = 0.42;
-  for (let y = 1; y < height - 1; y++) {
-    for (let x = 0; x < width; x++) {
-      const idx = y * width + x;
-      const h = heightmap[idx];
-      
-      if (h >= waterLevel - 0.05 && h <= waterLevel + 0.05) {
+  for (let pass = 0; pass < 2; pass++) {
+    for (let y = 1; y < height - 1; y++) {
+      for (let x = 0; x < width; x++) {
+        const idx = y * width + x;
+        const h = heightmap[idx];
+        
         const x0 = (x - 1 + width) % width;
         const x1 = (x + 1) % width;
         const y0 = y - 1;
@@ -494,7 +555,11 @@ function generateTectonicPlates(
         ];
         
         const avg = neighbors.reduce((a, b) => a + b, 0) / neighbors.length;
-        heightmap[idx] = h * 0.6 + avg * 0.4;
+        const variance = neighbors.reduce((sum, n) => sum + Math.abs(n - avg), 0) / neighbors.length;
+        
+        if (variance < 0.1) {
+          heightmap[idx] = h * 0.7 + avg * 0.3;
+        }
       }
     }
   }

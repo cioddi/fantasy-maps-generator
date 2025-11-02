@@ -52,11 +52,14 @@ export function ConfigPanel() {
   };
 
   return (
-    <div className="w-80 bg-white border-r border-gray-200 overflow-y-auto p-6">
-      <h1 className="text-2xl font-bold mb-6 text-gray-800">Fantasy Map Generator</h1>
+    <div className="w-80 bg-white border-r border-gray-200 flex flex-col">
+      <div className="p-6 border-b border-gray-200">
+        <h1 className="text-2xl font-bold text-gray-800">Fantasy Map Generator</h1>
+      </div>
 
-      <div className="mb-6">
-        <h2 className="text-lg font-semibold mb-3 text-gray-700">Terrain Algorithm</h2>
+      <div className="flex-1 overflow-y-auto p-6">
+        <div className="mb-6">
+          <h2 className="text-lg font-semibold mb-3 text-gray-700">Terrain Algorithm</h2>
         <select
           value={config.terrainAlgorithm}
           onChange={(e) => setConfig({ terrainAlgorithm: e.target.value as typeof config.terrainAlgorithm })}
@@ -162,8 +165,9 @@ export function ConfigPanel() {
           </div>
         ))}
       </div>
+      </div>
 
-      <div className="space-y-3">
+      <div className="p-6 border-t border-gray-200 bg-white space-y-3">
         <button
           onClick={startGeneration}
           disabled={status === 'generating'}
@@ -177,13 +181,13 @@ export function ConfigPanel() {
         >
           Reset
         </button>
-      </div>
 
-      {status === 'error' && (
-        <div className="mt-4 p-3 bg-red-100 text-red-700 rounded">
-          Error generating world
-        </div>
-      )}
+        {status === 'error' && (
+          <div className="p-3 bg-red-100 text-red-700 rounded">
+            Error generating world
+          </div>
+        )}
+      </div>
     </div>
   );
 }

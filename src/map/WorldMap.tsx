@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { useMap } from '@mapcomponents/react-maplibre';
 import { useAddProtocol } from '@mapcomponents/react-maplibre';
+import { MlNavigationTools } from '@mapcomponents/react-maplibre';
 import { useWorldStore } from '../state/worldStore';
 import { MapWrapper } from './MapWrapper';
 import { tileProtocolHandler, setWorldData, clearWorldData } from './tileProtocol';
@@ -84,6 +85,14 @@ export function WorldMap() {
         }}
       />
       <MapContent />
+      <MlNavigationTools
+        mapId="main-map"
+        show3DButton={true}
+        showGlobeButton={true}
+        showZoomButtons={true}
+        showFollowGpsButton={false}
+        showCenterLocationButton={false}
+      />
     </div>
   );
 }
